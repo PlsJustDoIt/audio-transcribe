@@ -8,7 +8,7 @@ import wav from 'wav';
 import _VAD from 'node-vad';
 import { exit } from 'node:process';
 
-const VAD = _VAD.default || _VAD;
+const VAD = _VAD;
 
 // --- CONFIGURATION ---
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,26 +22,27 @@ if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR);
 
 // --- ANALYSE DES ARGUMENTS ---
 // Récupère le mode (ex: 'transcribe', 'record', 'live')
-const rawMode = process.argv[2];
+const argMode = process.argv[2];
 
 // Modes valides
 const VALID_MODES = ['transcribe', 'record', 'live'];
 
 // Détermine le mode avec validation
 let MODE = 'live';
+/**
+ * @type {string|null}
+ */
 let INPUT_FILE = null;
 
-if (!rawMode) {
-    MODE = 'live';
-} else if (!VALID_MODES.includes(rawMode)) {
-    console.error(`❌ Mode inconnu: '${rawMode}'.`);
+if (!VALID_MODES.includes(argMode)) {
+    console.error(`❌ Mode inconnu: '${argMode}'.`);
     console.error(`   Modes disponibles: ${VALID_MODES.join(', ')}`);
     console.error(`   Exemples:`);
     console.error(`     node index.js live`);
     console.error(`     node index.js record`);
     console.error(`     node index.js transcribe monfichier.mp3`);
     process.exit(1);
-} else if (rawMode === 'transcribe') {
+} else if (argMode === 'transcribe') {
     const file = process.argv[3];
     if (!file) {
         console.error("❌ Erreur: Pour le mode 'transcribe', spécifiez un fichier audio.");
@@ -55,7 +56,7 @@ if (!rawMode) {
     }
     MODE = 'transcribe';
 } else {
-    MODE = rawMode; // 'record' ou 'live'
+    MODE = argMode; // 'record' ou 'live'
 }
 
 // Les arguments après le mode (et le fichier pour transcribe)
@@ -113,6 +114,32 @@ class WhisperEngine {
         });
     }
 
+    /**
+     * @typedef {Object} ReadyMessage
+     * @property {'ready'} status
+     * @property {string} message
+     */
+
+    /**
+     * @typedef {Object} SuccessMessage
+     * @property {'success'} status
+     * @property {string} text
+     * @property {string} [file]
+     */
+
+    /**
+     * @typedef {Object} ErrorMessage
+     * @property {'error'} status
+     * @property {string} message
+     */
+
+    /**
+     * @typedef {ReadyMessage | SuccessMessage | ErrorMessage} WhisperMessage
+     */
+
+    /**
+     * @param {WhisperMessage} msg
+     */
     handleMessage(msg, resolve) {
         if (msg.status === 'ready') {
             if (MODE !== 'transcribe') console.log(`✅ ${msg.message}`);
@@ -140,7 +167,11 @@ class WhisperEngine {
             if (MODE === 'transcribe') process.exit(1);
         }
     }
-
+    /**
+     * 
+     * @param {string} filePath 
+     * @returns 
+     */
     transcribe(filePath) {
         if (!this.ready) return;
         if (MODE === 'live') {
