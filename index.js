@@ -3,37 +3,43 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import record from 'node-record-lpcm16';
+import wav from 'wav';
 import _VAD from 'node-vad';
 
 const VAD = _VAD.default || _VAD;
 
-// --- CONFIG ---
+// --- CONFIGURATION ---
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TEMP_DIR = path.join(__dirname, 'temp');
 const PYTHON_SCRIPT = path.join(__dirname, 'whisperWorker.py');
-const SILENCE_THRESHOLD = 1000; 
 
-const isWin = process.platform === "win32";
-const venvPath = path.join(__dirname, 'venv', isWin ? 'Scripts' : 'bin', isWin ? 'python.exe' : 'python');
+// Détection OS / Python
+const venvPath = path.join(__dirname, 'venv', 'bin', 'python');
 
 if (!fs.existsSync(TEMP_DIR)) fs.mkdirSync(TEMP_DIR);
 
-// --- UI STATE MANAGER ---
+// --- GESTION ARGUMENTS CLI ---
+const MODE = process.argv[2]; // 'live' ou 'record'
+// On passe le reste des arguments à Python (ex: --model medium)
+
+const pythonArgs = process.argv.slice(2); 
+console.log(pythonArgs);
+
+// --- UI STATE ---
 const state = {
     isSpeaking: false,
     queueSize: 0
 };
 
-function updateUI() {
+function updateUI(text = "") {
+    if (MODE === 'record') return; // Pas d'UI complexe en mode record
     const icon = state.isSpeaking ? "🗣️" : "👂";
     const status = state.isSpeaking ? "Vocal détecté..." : "En attente...";
-    // Si la file est à 0, on affiche rien, sinon on affiche le nombre
-    const queue = state.queueSize > 0 ? `[Traitements en cours: ${state.queueSize}]` : "";
-    
-    process.stdout.write(`\r\x1b[K${icon} ${status} ${queue}`);
+    const queue = state.queueSize > 0 ? `[Traitements: ${state.queueSize}]` : "";
+    process.stdout.write(`\r\x1b[K${icon} ${status} ${queue} ${text}`);
 }
 
-// --- MOTEUR WHISPER ---
+// --- CLASS ENGINE ---
 class WhisperEngine {
     constructor() {
         this.process = null;
@@ -42,7 +48,11 @@ class WhisperEngine {
 
     start() {
         return new Promise((resolve) => {
-            this.process = spawn(venvPath, ['-u', PYTHON_SCRIPT]);
+            // ON PASSE LES ARGUMENTS ICI
+            const args = ['-u', PYTHON_SCRIPT, ...pythonArgs];
+            console.log(`🔌 Lancement Python avec args: ${pythonArgs.join(' ') || 'défaut'}`);
+            
+            this.process = spawn(venvPath, args);
             
             this.process.stdout.on('data', (data) => {
                 const lines = data.toString().split('\n');
@@ -51,17 +61,8 @@ class WhisperEngine {
                     try {
                         const msg = JSON.parse(line);
                         this.handleMessage(msg, resolve);
-                    } catch (e) {
-                        // Logs bruts Python (erreurs C++, warnings, etc)
-                        // console.log("RAW:", line); 
-                    }
+                    } catch (e) {}
                 });
-            });
-            
-            // Si Python crash, on décrémente tout pour ne pas bloquer l'UI
-            this.process.on('close', () => {
-                state.queueSize = 0;
-                updateUI();
             });
         });
     }
@@ -71,29 +72,29 @@ class WhisperEngine {
             console.log(`✅ ${msg.message}`);
             this.ready = true;
             resolve();
-        } 
-        else if (msg.status === 'success') {
-            this.decrementQueue();
-            // On n'affiche le texte que s'il n'est pas vide
-            if (msg.text && msg.text.trim().length > 0) {
-                process.stdout.write(`\r\x1b[K💬 \x1b[36m${msg.text}\x1b[0m\n`); 
+        } else if (msg.status === 'success') {
+            if (MODE === 'live') {
+                this.decrementQueue();
+                if (msg.text.trim()) process.stdout.write(`\r\x1b[K💬 \x1b[36m${msg.text}\x1b[0m\n`);
+                updateUI();
+            } else {
+                // Mode Record : On affiche juste le résultat final
+                console.log(`\n\n📝 Transcription :\n\x1b[32m${msg.text}\x1b[0m\n`);
+                process.exit(0);
             }
-            updateUI(); // Remettre la ligne de status
             if (msg.file && fs.existsSync(msg.file)) fs.unlinkSync(msg.file);
-        }
-        else if (msg.status === 'error') {
-            this.decrementQueue();
-            // On ignore les erreurs silencieuses, mais on débloque la file
-            updateUI();
+        } else if (msg.status === 'error') {
+            if (MODE === 'live') this.decrementQueue();
+            console.error(`⚠️ ${msg.message}`);
         }
     }
 
     transcribe(filePath) {
         if (!this.ready) return;
-        
-        state.queueSize++;
-        updateUI();
-        
+        if (MODE === 'live') {
+            state.queueSize++;
+            updateUI();
+        }
         const payload = JSON.stringify({ action: 'transcribe', path: filePath });
         this.process.stdin.write(payload + '\n');
     }
@@ -103,30 +104,25 @@ class WhisperEngine {
     }
 }
 
-// --- LOGIQUE VAD ---
-function startVAD(engine) {
-    console.log("🎤 Initialisation du VAD...");
+// --- MODE LIVE (VAD) ---
+function startLiveMode(engine) {
+    console.log("🎙️  MODE LIVE ACTIF (Ctrl+C pour quitter)");
     const vad = new VAD(VAD.Mode.AGGRESSIVE);
-    
     let audioBuffer = [];
     let silenceStart = null;
     const STARTUP_TIME = Date.now();
-    
+
     const micStream = record.record({
         sampleRate: 16000,
         channels: 1,
-        recorder: 'rec', 
-        threshold: 0 
+        recorder: 'rec',
+        threshold: 0
     }).stream();
 
-    console.log("👂 Prêt !");
-
     micStream.on('data', async (chunk) => {
-        // Ignorer les 2 premières secondes (bruit micro à l'allumage)
-        if (Date.now() - STARTUP_TIME < 2000) return;
+        if (Date.now() - STARTUP_TIME < 2000) return; // Warmup
 
         const res = await vad.processAudio(chunk, 16000);
-        
         switch (res) {
             case VAD.Event.VOICE:
                 state.isSpeaking = true;
@@ -134,16 +130,12 @@ function startVAD(engine) {
                 audioBuffer.push(chunk);
                 updateUI();
                 break;
-
             case VAD.Event.NOISE:
             case VAD.Event.SILENCE:
                 if (state.isSpeaking) {
                     audioBuffer.push(chunk);
                     if (!silenceStart) silenceStart = Date.now();
-                    
-                    if (Date.now() - silenceStart > SILENCE_THRESHOLD) {
-                        saveAndSend();
-                    }
+                    if (Date.now() - silenceStart > 1000) saveAndSend();
                 }
                 break;
         }
@@ -151,68 +143,83 @@ function startVAD(engine) {
 
     function saveAndSend() {
         if (audioBuffer.length === 0) return;
-
-        const bufferToProcess = Buffer.concat(audioBuffer);
-        
-        // Reset immédiat
+        const buffer = Buffer.concat(audioBuffer);
         audioBuffer = [];
         state.isSpeaking = false;
         silenceStart = null;
         updateUI();
 
-        // Filtre : Si < 0.3s de son, c'est du bruit, on jette.
-        // 16000hz * 2 bytes * 0.3s = 9600 bytes
-        if (bufferToProcess.length < 9600) return;
+        if (buffer.length < 16000) return; // Ignore < 0.5s
 
-        const filename = path.join(TEMP_DIR, `speech_${Date.now()}.wav`);
-        
-        // Écriture SYNCHRONE (Bloquante mais sûre pour éviter les race conditions)
-        try {
-            writeWavSync(filename, bufferToProcess);
-            // Une fois écrit, on envoie DIRECT
-            engine.transcribe(filename);
-        } catch (e) {
-            console.error("Erreur écriture fichier:", e);
-        }
+        const filename = path.join(TEMP_DIR, `live_${Date.now()}.wav`);
+        writeWavSync(filename, buffer);
+        engine.transcribe(filename);
     }
 }
 
-// Helper pour écrire un WAV propre sans dépendance stream asynchrone
-function writeWavSync(filepath, buffer) {
-    const header = Buffer.alloc(44);
-    
-    // RIFF identifier
-    header.write('RIFF', 0);
-    // file length
-    header.writeUInt32LE(36 + buffer.length, 4);
-    // RIFF type
-    header.write('WAVE', 8);
-    // format chunk identifier
-    header.write('fmt ', 12);
-    // format chunk length
-    header.writeUInt32LE(16, 16);
-    // sample format (raw)
-    header.writeUInt16LE(1, 20);
-    // channel count
-    header.writeUInt16LE(1, 22);
-    // sample rate
-    header.writeUInt32LE(16000, 24);
-    // byte rate (sample rate * block align)
-    header.writeUInt32LE(16000 * 2, 28);
-    // block align (channel count * bytes per sample)
-    header.writeUInt16LE(2, 32);
-    // bits per sample
-    header.writeUInt16LE(16, 34);
-    // data chunk identifier
-    header.write('data', 36);
-    // data chunk length
-    header.writeUInt32LE(buffer.length, 40);
+// --- MODE RECORD (MANUEL) ---
+function startManualMode(engine) {
+    console.log("🎙️  MODE RECORD ACTIF.");
+    console.log("🔴 Enregistrement en cours... (Appuie sur Ctrl+C pour arrêter et transcrire)");
 
-    const fileData = Buffer.concat([header, buffer]);
-    fs.writeFileSync(filepath, fileData);
+    const filename = path.join(TEMP_DIR, 'manual_record.wav');
+    const fileStream = fs.createWriteStream(filename);
+    
+    // On utilise wav.FileWriter pour gérer proprement les headers d'un long fichier
+    const writer = new wav.FileWriter(filename, {
+        channels: 1,
+        sampleRate: 16000,
+        bitDepth: 16
+    });
+
+    const mic = record.record({
+        sampleRate: 16000,
+        channels: 1,
+        recorder: 'rec',
+        threshold: 0
+    });
+
+    mic.stream().pipe(writer);
+
+    // Capture du Ctrl+C
+    process.on('SIGINT', () => {
+        console.log("\n💾 Arrêt de l'enregistrement...");
+        mic.stop(); // Arrête le micro
+        
+        // On attend que le fichier soit bien fini d'écrire
+        setTimeout(() => {
+            console.log("🚀 Envoi à Whisper...");
+            engine.transcribe(filename);
+            // On n'exit pas ici, c'est le callback handleMessage qui fera le process.exit()
+        }, 1000);
+    });
 }
 
-// --- MAIN ---
+// --- UTILS ---
+function writeWavSync(filepath, buffer) {
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + buffer.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(16000, 24);
+    header.writeUInt32LE(32000, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(buffer.length, 40);
+    fs.writeFileSync(filepath, Buffer.concat([header, buffer]));
+}
+
+// --- INIT ---
 const engine = new WhisperEngine();
 await engine.start();
-startVAD(engine);
+
+if (MODE === 'record') {
+    startManualMode(engine);
+} else {
+    startLiveMode(engine);
+}

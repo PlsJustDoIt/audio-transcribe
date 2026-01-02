@@ -1,3 +1,4 @@
+import argparse
 import sys
 import json
 import os
@@ -10,8 +11,22 @@ except ImportError:
     print(json.dumps({"status": "fatal", "message": "Module 'faster-whisper' manquant. Active ton venv !"}), flush=True)
     sys.exit(1)
 
+
+# --- GESTION DES ARGUMENTS ---
+parser = argparse.ArgumentParser()
+parser.add_argument("type", help="Type de worker (transcribe)")
+# parser.add_argument("--model", default="small", help="Taille du modèle (tiny, base, small, medium, large)")
+# parser.add_argument("--device", default="cpu", help="Device (cpu ou cuda)")
+# parser.add_argument("--compute", default="int8", help="Type de calcul (int8, float16)")
+args = parser.parse_args()
+
+
+# DEVICE = args.device
+# COMPUTE_TYPE = args.compute
+
+
 # --- CONFIG ---
-MODEL_SIZE = "medium"
+MODEL_SIZE = "large-v3" if args.type == "record" else "small"
 DEVICE = "cpu" # Change en "cuda" si tu as un GPU Nvidia
 COMPUTE_TYPE = "int8"
 
