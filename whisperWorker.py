@@ -2,6 +2,10 @@ import argparse
 import sys
 import json
 import os
+import signal # <--- 1. Import signal
+
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+
 # On désactive les logs inutiles de tensorflow/cuda si présents
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 

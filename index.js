@@ -159,39 +159,49 @@ function startLiveMode(engine) {
 
 // --- MODE RECORD (MANUEL) ---
 function startManualMode(engine) {
-    console.log("🎙️  MODE RECORD ACTIF.");
-    console.log("🔴 Enregistrement en cours... (Appuie sur Ctrl+C pour arrêter et transcrire)");
+    console.log("🎙️  MODE RECORD (Dictaphone).");
+    console.log("🔴 Enregistrement... (Ctrl+C pour finir)");
 
     const filename = path.join(TEMP_DIR, 'manual_record.wav');
-    const fileStream = fs.createWriteStream(filename);
     
-    // On utilise wav.FileWriter pour gérer proprement les headers d'un long fichier
+    // Configuration du Writer
     const writer = new wav.FileWriter(filename, {
         channels: 1,
         sampleRate: 16000,
         bitDepth: 16
     });
 
+    // Configuration du Micro
     const mic = record.record({
         sampleRate: 16000,
         channels: 1,
-        recorder: 'rec',
+        recorder: 'rec', // ou 'arecord' sur Linux/Raspberry
         threshold: 0
     });
 
+    // On branche le micro sur le fichier
     mic.stream().pipe(writer);
 
-    // Capture du Ctrl+C
+    // GESTION PROPRE DE L'ARRÊT
     process.on('SIGINT', () => {
-        console.log("\n💾 Arrêt de l'enregistrement...");
-        mic.stop(); // Arrête le micro
+        console.log("\n💾 Arrêt de l'enregistrement demandé...");
         
-        // On attend que le fichier soit bien fini d'écrire
-        setTimeout(() => {
+        // 1. On coupe le micro
+        mic.stop();
+        
+        // 2. IMPORTANT : On attend que le fichier soit officiellement FINI
+        // (C'est ici que wav.FileWriter met à jour la taille du fichier dans le header)
+        writer.on('finish', () => {
+            console.log("✅ Fichier finalisé sur le disque.");
             console.log("🚀 Envoi à Whisper...");
             engine.transcribe(filename);
-            // On n'exit pas ici, c'est le callback handleMessage qui fera le process.exit()
-        }, 1000);
+        });
+        
+        // Sécurité : Si jamais le stream ne se ferme pas, on force la fin
+        // (Arrive parfois avec certains drivers audio)
+        setTimeout(() => {
+            writer.end(); 
+        }, 500); 
     });
 }
 
